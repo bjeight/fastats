@@ -198,6 +198,30 @@ func TestContentWriteHeader7(t *testing.T) {
 	}
 }
 
+func TestContentWriteHeaderExclude(t *testing.T) {
+	c := content{
+		perFile: false,
+		patterns: []pattern{
+			{stat: "prop", bases: "GCgc", exclude: "Nn-"},
+			{stat: "prop", bases: "GCgc", inverse: true, exclude: "Nn-"},
+			{stat: "count", bases: "GCgc", exclude: "Nn-"},
+			{stat: "prop", headerPrefix: "ambig", bases: "RYrr", exclude: "Nn-"},
+		},
+	}
+	out := bytes.NewBuffer(make([]byte, 0))
+	// the excluded bases change only proportions, so a count's header doesn't mention them
+	desiredResult := "record\tGCgc_minusNn-_prop\t!GCgc_minusNn-_prop\tGCgc_count\tambig_minusNn-_prop\n"
+
+	err := c.writeHeader(out)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if out.String() != desiredResult {
+		t.Errorf("expected:\n %q, got:\n %q", desiredResult, out.String())
+	}
+}
+
 func TestContentRecords1(t *testing.T) {
 	c := content{
 		perFile:           false,
@@ -518,6 +542,102 @@ ATTAT-
 `)
 	reader := NewReader(bytes.NewReader(fastaFile))
 	expected := `my.fasta	11
+`
+	output := bytes.NewBuffer(make([]byte, 0))
+
+	err := contentRecords("/path/to/my.fasta", reader, c, output)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if output.String() != expected {
+		t.Errorf("expected:\n %s, got:\n %s", expected, output)
+	}
+}
+
+func TestContentRecords11(t *testing.T) {
+	c := content{
+		perFile:           false,
+		writeDescriptions: false,
+		writeFileNames:    false,
+		patterns: []pattern{
+			{
+				stat:    "prop",
+				bases:   "GCgc",
+				exclude: "Nn-",
+			},
+			{
+				stat:    "prop",
+				bases:   "GCgc",
+				inverse: true,
+				exclude: "Nn-",
+			},
+			{
+				stat:    "count",
+				bases:   "GCgc",
+				inverse: true,
+				exclude: "Nn-",
+			},
+		},
+	}
+	fastaFile := []byte(`>Seq1
+GGNN
+>Seq2
+GA--
+>Seq3
+ACGT
+`)
+	reader := NewReader(bytes.NewReader(fastaFile))
+	// proportions are of each record's own bases less the excluded ones; inverse counts are of all its bases
+	expected := `Seq1	1.000000	0.000000	2
+Seq2	0.500000	0.500000	3
+Seq3	0.500000	0.500000	2
+`
+	output := bytes.NewBuffer(make([]byte, 0))
+
+	err := contentRecords("/path/to/my.fasta", reader, c, output)
+	if err != nil {
+		t.Error(err)
+	}
+
+	if output.String() != expected {
+		t.Errorf("expected:\n %s, got:\n %s", expected, output)
+	}
+}
+
+func TestContentRecords12(t *testing.T) {
+	c := content{
+		perFile:           true,
+		writeDescriptions: false,
+		writeFileNames:    false,
+		patterns: []pattern{
+			{
+				stat:    "prop",
+				bases:   "GCgc",
+				exclude: "Nn-",
+			},
+			{
+				stat:    "prop",
+				bases:   "GCgc",
+				inverse: true,
+				exclude: "Nn-",
+			},
+			{
+				stat:  "prop",
+				bases: "GCgc",
+			},
+		},
+	}
+	fastaFile := []byte(`>Seq1
+GGNN
+>Seq2
+GA--
+>Seq3
+ACGT
+`)
+	reader := NewReader(bytes.NewReader(fastaFile))
+	// 5 GC of the 8 bases that are not N or -; 5 GC of all 12 bases
+	expected := `my.fasta	0.625000	0.375000	0.416667
 `
 	output := bytes.NewBuffer(make([]byte, 0))
 

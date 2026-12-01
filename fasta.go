@@ -22,15 +22,20 @@ var (
 
 type Reader struct {
 	*bufio.Reader
+	header []byte // the header line being read, reused for each record
 }
 
+// readerSize is the size of the buffer lines are read from: lines are examined where they sit in it, without
+// being copied, so a larger buffer means fewer reads from the file and fewer long lines read in pieces
+const readerSize = 1 << 20
+
 func NewReader(f io.Reader) *Reader {
-	return &Reader{bufio.NewReader(f)}
+	return &Reader{Reader: bufio.NewReaderSize(f, readerSize)}
 }
 
 func NewZReader(f io.Reader) *Reader {
 	rz, _ := bgzf.NewReader(f, 0)
-	return &Reader{bufio.NewReader(rz)}
+	return &Reader{Reader: bufio.NewReaderSize(rz, readerSize)}
 }
 
 func (r *Reader) Read() (Record, error) {
@@ -43,103 +48,104 @@ func (r *Reader) ReadCalcBaseCounts() (Record, error) {
 
 // read reads one fasta record's info from the underlying reader. The final record is returned with error = nil,
 // and the next call to read() returns an empty Record struct and error = io.EOF.
-// Base content is optionally counted
+// Base content is optionally counted.
+//
+// Lines are examined where they sit in the bufio.Reader's buffer (ReadSlice), not copied: the sequence is only
+// counted, never kept. A line longer than the buffer arrives in pieces (bufio.ErrBufferFull); a line's
+// trailing "\n" or "\r\n" is not counted, even if the "\r" ends one piece and the "\n" starts the next.
 func (r *Reader) read(calcBaseCounts bool) (Record, error) {
 
 	var (
-		line, peek []byte
-		fields     [][]byte
-		record     Record
-		bases      [256]int64
-		seqLength  int64
-		err        error
+		record    Record
+		bases     [256]int64
+		seqLength int64
 	)
 
-	first := true
-
+	// the header, which must be there and must end in a newline: the file should never end on a header line
+	header := r.header[:0]
 	for {
-		if first {
-			// "ReadBytes reads until the first occurrence of delim in the input,
-			// returning a slice containing the data up to and including the delimiter.
-			// If ReadBytes encounters an error before finding a delimiter,
-			// it returns the data read before the error and the error itself (often io.EOF).
-			// ReadBytes returns err != nil if and only if the returned data does not end in delim.
-			// For simple uses, a Scanner may be more convenient."
-			line, err = r.ReadBytes('\n')
-
-			// return even if err == io.EOF, because the file should never end on a fasta header line
-			if err != nil {
-				return Record{}, err
-
-				// if the header doesn't start with a > then something is also wrong
-			} else if line[0] != '>' {
-				return Record{}, errBadlyFormedFasta
+		piece, err := r.ReadSlice('\n')
+		header = append(header, piece...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			r.header = header
+			if err == io.EOF && len(header) == 0 {
+				return Record{}, io.EOF
 			}
+			return Record{}, err
+		}
+		break
+	}
+	r.header = header
+	if header[0] != '>' {
+		return Record{}, errBadlyFormedFasta
+	}
+	header = header[:len(header)-1]
+	if len(header) > 0 && header[len(header)-1] == '\r' {
+		header = header[:len(header)-1]
+	}
+	// split the header on whitespace
+	fields := bytes.Fields(header[1:])
+	// fasta ID
+	record.ID = string(fields[0])
+	// fasta description
+	record.Description = string(header[1:])
 
-			drop := 0
-			// Strip unix or dos newline characters from the header before setting the description.
-			if line[len(line)-1] == '\n' {
-				drop = 1
-				if len(line) > 1 && line[len(line)-2] == '\r' {
-					drop = 2
+	// the sequence lines, up to the next header or the end of the file
+	count := func(b []byte) {
+		if calcBaseCounts {
+			for _, c := range b {
+				bases[c]++
+			}
+		}
+		seqLength += int64(len(b))
+	}
+	for {
+		// peek at the next byte to see if we've reached the end of this record (or the file)
+		peek, err := r.Peek(1)
+		if err == io.EOF || (err == nil && peek[0] == '>') {
+			break
+		} else if err != nil {
+			return Record{}, err
+		}
+		// one line, perhaps in pieces; a "\r" that ends a piece is held back until the next piece shows
+		// whether it is the line's "\r\n"
+		heldCR := false
+		for {
+			piece, err := r.ReadSlice('\n')
+			if heldCR {
+				if len(piece) > 0 && piece[0] == '\n' {
+					break // the line ended "\r\n" across two pieces
 				}
-				line = line[:len(line)-drop]
+				count([]byte{'\r'})
+				heldCR = false
 			}
-
-			// split the header on whitespace
-			fields = bytes.Fields(line[1:])
-			// fasta ID
-			record.ID = string(fields[0])
-			// fasta description
-			record.Description = string(line[1:])
-
-			// we are no longer on a header line
-			first = false
-
-		} else {
-			// peek at the first next byte of the underlying reader, in order
-			// to see if we've reached the end of this record (or the file)
-			peek, err = r.Peek(1)
-
-			// both these cases are fine if first = false, so we can exit the loop and return the fasta record
-			if err == io.EOF || peek[0] == '>' {
-				err = nil
-				break
-
-				// other errors are returned along with an empty fasta record
-			} else if err != nil {
-				return Record{}, err
+			if err == bufio.ErrBufferFull {
+				if piece[len(piece)-1] == '\r' {
+					piece, heldCR = piece[:len(piece)-1], true
+				}
+				count(piece)
+				continue
 			}
-
-			// If we've got this far, this should be a sequence line.
-			// The err from ReadBytes() may be io.EOF if the file ends before a newline character, but this is okay because it will
-			// be caught when we peek in the next iteration of the while loop.
-			line, err = r.ReadBytes('\n')
 			if err != nil && err != io.EOF {
 				return Record{}, err
 			}
-
-			drop := 0
-			// Strip unix or dos newline characters from the sequence before processing it.
-			if line[len(line)-1] == '\n' {
-				drop = 1
-				if len(line) > 1 && line[len(line)-2] == '\r' {
-					drop = 2
-				}
-				line = line[:len(line)-drop]
-			}
-
-			if calcBaseCounts {
-				for _, b := range line {
-					bases[b]++
+			// a final line without a newline gives io.EOF, which the next Peek sees
+			if len(piece) > 0 && piece[len(piece)-1] == '\n' {
+				piece = piece[:len(piece)-1]
+				if len(piece) > 0 && piece[len(piece)-1] == '\r' {
+					piece = piece[:len(piece)-1]
 				}
 			}
-			seqLength += int64(len(line))
+			count(piece)
+			break
 		}
 	}
 
 	record.Len = seqLength
 	record.BaseCounts = bases
 
-	return record, err
+	return record, nil
 }
