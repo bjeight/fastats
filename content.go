@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"strings"
 )
 
 type content struct {
@@ -19,6 +20,7 @@ type pattern struct {
 	bases        string // arbitrary base content to apply the content functionality to
 	headerPrefix string // header prefix for the output column
 	inverse      bool   // count bases that are NOT the given content
+	exclude      string // arbitrary base content to exclude from the statistics
 }
 
 func (p *pattern) header() string {
@@ -27,10 +29,15 @@ func (p *pattern) header() string {
 		s += "!"
 	}
 	if len(p.headerPrefix) == 0 {
-		s += p.bases + "_" + p.stat
+		s += p.bases + "_"
 	} else {
-		s += p.headerPrefix + "_" + p.stat
+		s += p.headerPrefix + "_"
 	}
+	// the excluded bases change only proportions, so only their header says so
+	if len(p.exclude) > 0 && p.stat == "prop" {
+		s += "minus" + p.exclude + "_"
+	}
+	s += p.stat
 	return s
 }
 
@@ -92,8 +99,8 @@ func writeBodyLineContent(w io.Writer, input string, args content) error {
 
 func contentRecords(inputPath string, r *Reader, args content, w io.Writer) error {
 
-	// initiate a count for the total length of the file
-	var l_total int64 = 0
+	// initiate a count for the total length of the file, for each pattern (less the bases it excludes)
+	l_totals := make([]int64, len(args.patterns))
 
 	// initiate counts for each pattern
 	n_totals := make([]int64, len(args.patterns))
@@ -107,7 +114,6 @@ func contentRecords(inputPath string, r *Reader, args content, w io.Writer) erro
 		if err != nil {
 			return err
 		}
-		l_total += record.Len
 
 		if args.writeFileNames && !args.perFile {
 			_, err = w.Write([]byte(returnFileName(inputPath) + "\t"))
@@ -128,8 +134,29 @@ func contentRecords(inputPath string, r *Reader, args content, w io.Writer) erro
 			for _, b := range []byte(p.bases) {
 				n += record.BaseCounts[b]
 			}
+
+			// this record's length for this pattern: less the bases it excludes from proportions
+			l := record.Len
+			for _, b := range []byte(p.exclude) {
+				l -= record.BaseCounts[b]
+			}
+			l_totals[i] += l
+
+			// the inverse: the bases that are not the given content, of all the record's bases for a count, or of
+			// those that are not excluded for a proportion (so that it is a share of the same bases as its
+			// denominator; a base both in the content and excluded is excluded)
 			if p.inverse {
-				n = record.Len - n
+				if p.stat == "prop" {
+					m := n
+					for _, b := range []byte(p.bases) {
+						if strings.IndexByte(p.exclude, b) >= 0 {
+							m -= record.BaseCounts[b]
+						}
+					}
+					n = l - m
+				} else {
+					n = record.Len - n
+				}
 			}
 
 			// if the statistic is to be calculated per file, add this record's content count
@@ -145,7 +172,7 @@ func contentRecords(inputPath string, r *Reader, args content, w io.Writer) erro
 						return err
 					}
 				case "prop":
-					proportion := float64(n) / float64(record.Len)
+					proportion := float64(n) / float64(l)
 					_, err = w.Write([]byte("\t" + strconv.FormatFloat(proportion, 'f', 6, 64)))
 					if err != nil {
 						return err
@@ -176,7 +203,7 @@ func contentRecords(inputPath string, r *Reader, args content, w io.Writer) erro
 					return err
 				}
 			case "prop":
-				proportion := float64(n_totals[i]) / float64(l_total)
+				proportion := float64(n_totals[i]) / float64(l_totals[i])
 				_, err := w.Write([]byte("\t" + strconv.FormatFloat(proportion, 'f', 6, 64)))
 				if err != nil {
 					return err

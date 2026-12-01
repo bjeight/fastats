@@ -13,7 +13,7 @@ var (
 		Use:               "fastats {command}",
 		Short:             "Very simple statistics from fasta files",
 		Long:              ``,
-		Version:           "0.13.1",
+		Version:           "0.14.0",
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 		Run: func(cmd *cobra.Command, args []string) {
 			if licences {
@@ -38,6 +38,8 @@ var (
 	c bool
 	d bool
 	v bool
+
+	xn string
 
 	cs  []string
 	ps  []string
@@ -109,6 +111,10 @@ func getInverseBoolVarPArgs() (*bool, string, string, bool, string) {
 	return &v, "inverse", "v", false, "count bases that are NOT the given content"
 }
 
+func getBasesToExcludeStringVarPArgs() (*string, string, string, string, string) {
+	return &xn, "xn", "x", "", "exclude (Nn- by default) bases from proportion calculations"
+}
+
 func init() {
 
 	rootCmd.Flags().BoolVarP(&licences, "licences", "l", false, "print licence information and exit")
@@ -131,12 +137,14 @@ func init() {
 	contentCmd.Flags().StringSliceVarP(&ps, "prop", "p", make([]string, 0), "comma-separated list of arbitrary base contents to get proportions of (case-sensitive)")
 	contentCmd.Flags().StringSliceVar(&vcs, "vc", make([]string, 0), "comma-separated list of inverse arbitrary base contents to count (case-sensitive)")
 	contentCmd.Flags().StringSliceVar(&vps, "vp", make([]string, 0), "comma-separated list of inverse arbitrary base content get proportions of (case-sensitive)")
+	contentCmd.Flags().StringVarP(getBasesToExcludeStringVarPArgs())
 	contentCmd.Flags().BoolVarP(getFileBoolVarPArgs())
 	contentCmd.Flags().BoolVarP(getDescriptionBoolVarPArgs())
 	contentCmd.Flags().BoolVar(getFileNameBoolVarArgs())
 	contentCmd.Flags().Lookup("file").NoOptDefVal = "true"
 	contentCmd.Flags().Lookup("description").NoOptDefVal = "true"
 	contentCmd.Flags().Lookup("fn").NoOptDefVal = "true"
+	contentCmd.Flags().Lookup("xn").NoOptDefVal = "Nn-"
 	contentCmd.Flags().SortFlags = false
 
 	atCmd.Flags().BoolVarP(getCountBoolVarPArgs())
@@ -144,11 +152,13 @@ func init() {
 	atCmd.Flags().BoolVarP(getInverseBoolVarPArgs())
 	atCmd.Flags().BoolVarP(getDescriptionBoolVarPArgs())
 	atCmd.Flags().BoolVar(getFileNameBoolVarArgs())
+	atCmd.Flags().StringVarP(getBasesToExcludeStringVarPArgs())
 	atCmd.Flags().Lookup("count").NoOptDefVal = "true"
 	atCmd.Flags().Lookup("file").NoOptDefVal = "true"
 	atCmd.Flags().Lookup("inverse").NoOptDefVal = "true"
 	atCmd.Flags().Lookup("description").NoOptDefVal = "true"
 	atCmd.Flags().Lookup("fn").NoOptDefVal = "true"
+	atCmd.Flags().Lookup("xn").NoOptDefVal = "Nn-"
 	atCmd.Flags().SortFlags = false
 
 	gcCmd.Flags().BoolVarP(getCountBoolVarPArgs())
@@ -156,11 +166,13 @@ func init() {
 	gcCmd.Flags().BoolVarP(getInverseBoolVarPArgs())
 	gcCmd.Flags().BoolVarP(getDescriptionBoolVarPArgs())
 	gcCmd.Flags().BoolVar(getFileNameBoolVarArgs())
+	gcCmd.Flags().StringVarP(getBasesToExcludeStringVarPArgs())
 	gcCmd.Flags().Lookup("count").NoOptDefVal = "true"
 	gcCmd.Flags().Lookup("file").NoOptDefVal = "true"
 	gcCmd.Flags().Lookup("inverse").NoOptDefVal = "true"
 	gcCmd.Flags().Lookup("description").NoOptDefVal = "true"
 	gcCmd.Flags().Lookup("fn").NoOptDefVal = "true"
+	gcCmd.Flags().Lookup("xn").NoOptDefVal = "Nn-"
 	gcCmd.Flags().SortFlags = false
 
 	atgcCmd.Flags().BoolVarP(getCountBoolVarPArgs())
@@ -168,11 +180,13 @@ func init() {
 	atgcCmd.Flags().BoolVarP(getInverseBoolVarPArgs())
 	atgcCmd.Flags().BoolVarP(getDescriptionBoolVarPArgs())
 	atgcCmd.Flags().BoolVar(getFileNameBoolVarArgs())
+	atgcCmd.Flags().StringVarP(getBasesToExcludeStringVarPArgs())
 	atgcCmd.Flags().Lookup("count").NoOptDefVal = "true"
 	atgcCmd.Flags().Lookup("file").NoOptDefVal = "true"
 	atgcCmd.Flags().Lookup("inverse").NoOptDefVal = "true"
 	atgcCmd.Flags().Lookup("description").NoOptDefVal = "true"
 	atgcCmd.Flags().Lookup("fn").NoOptDefVal = "true"
+	atgcCmd.Flags().Lookup("xn").NoOptDefVal = "Nn-"
 	atgcCmd.Flags().SortFlags = false
 
 	softCmd.Flags().BoolVarP(getCountBoolVarPArgs())
@@ -180,11 +194,13 @@ func init() {
 	softCmd.Flags().BoolVarP(getInverseBoolVarPArgs())
 	softCmd.Flags().BoolVarP(getDescriptionBoolVarPArgs())
 	softCmd.Flags().BoolVar(getFileNameBoolVarArgs())
+	softCmd.Flags().StringVarP(getBasesToExcludeStringVarPArgs())
 	softCmd.Flags().Lookup("count").NoOptDefVal = "true"
 	softCmd.Flags().Lookup("file").NoOptDefVal = "true"
 	softCmd.Flags().Lookup("inverse").NoOptDefVal = "true"
 	softCmd.Flags().Lookup("description").NoOptDefVal = "true"
 	softCmd.Flags().Lookup("fn").NoOptDefVal = "true"
+	softCmd.Flags().Lookup("xn").NoOptDefVal = "Nn-"
 	softCmd.Flags().SortFlags = false
 
 	nCmd.Flags().BoolVarP(getCountBoolVarPArgs())
@@ -315,8 +331,9 @@ certain, use, e.g.: -p GCgc
 		case len(ps) > 0, len(cs) > 0, len(vps) > 0, len(vcs) > 0:
 			for _, bases := range ps {
 				c.patterns = append(c.patterns, pattern{
-					stat:  "prop",
-					bases: bases,
+					stat:    "prop",
+					bases:   bases,
+					exclude: xn,
 				})
 			}
 			for _, bases := range cs {
@@ -330,6 +347,7 @@ certain, use, e.g.: -p GCgc
 					stat:    "prop",
 					bases:   bases,
 					inverse: true,
+					exclude: xn,
 				})
 			}
 			for _, bases := range vcs {
@@ -342,12 +360,14 @@ certain, use, e.g.: -p GCgc
 		default:
 			c.patterns = []pattern{
 				{
-					stat:  "prop",
-					bases: "GCgc",
+					stat:    "prop",
+					bases:   "GCgc",
+					exclude: xn,
 				},
 				{
-					stat:  "prop",
-					bases: "ATat",
+					stat:    "prop",
+					bases:   "ATat",
+					exclude: xn,
 				},
 				{
 					stat:  "prop",
@@ -393,6 +413,7 @@ var atCmd = &cobra.Command{
 					stat:    stat,
 					bases:   "ATat",
 					inverse: v,
+					exclude: xn,
 				},
 			},
 		}
@@ -429,6 +450,7 @@ var gcCmd = &cobra.Command{
 					stat:    stat,
 					bases:   "GCgc",
 					inverse: v,
+					exclude: xn,
 				},
 			},
 		}
@@ -465,6 +487,7 @@ var atgcCmd = &cobra.Command{
 					stat:    stat,
 					bases:   "ATGCatgc",
 					inverse: v,
+					exclude: xn,
 				},
 			},
 		}
@@ -501,6 +524,7 @@ var nCmd = &cobra.Command{
 					stat:    stat,
 					bases:   "Nn",
 					inverse: v,
+					exclude: xn,
 				},
 			},
 		}
@@ -576,6 +600,7 @@ var ambigCmd = &cobra.Command{
 					bases:        "RYMKSWHBVDNrymkswhbvdn",
 					headerPrefix: "ambig",
 					inverse:      v,
+					exclude:      xn,
 				},
 			},
 		}
@@ -613,6 +638,7 @@ var softCmd = &cobra.Command{
 					bases:        "atgcrymkswhbvdn",
 					headerPrefix: "soft",
 					inverse:      v,
+					exclude:      xn,
 				},
 			},
 		}
