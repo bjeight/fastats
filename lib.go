@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +23,11 @@ func getReaderFile(inputPath string) (*Reader, *os.File, error) {
 		// depending on whether the fasta file is compressed or not, provide the correct reader
 		switch filepath.Ext(inputPath) {
 		case ".gz", ".bgz":
-			r = NewZReader(f)
+			r, err = NewZReader(f)
+			if err != nil {
+				f.Close()
+				return nil, nil, fmt.Errorf("%s: %w", inputPath, err)
+			}
 		default:
 			r = NewReader(f)
 		}

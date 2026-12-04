@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 
@@ -33,9 +34,35 @@ func NewReader(f io.Reader) *Reader {
 	return &Reader{Reader: bufio.NewReaderSize(f, readerSize)}
 }
 
-func NewZReader(f io.Reader) *Reader {
-	rz, _ := bgzf.NewReader(f, 0)
-	return &Reader{Reader: bufio.NewReaderSize(rz, readerSize)}
+// NewZReader returns a Reader for gzip-compressed data. Bgzipped data is decompressed in parallel; ordinary gzip,
+// which can't be, is decompressed with the standard library. It returns an error if the data is neither.
+func NewZReader(f io.Reader) (*Reader, error) {
+	br := bufio.NewReaderSize(f, readerSize)
+	var (
+		rz  io.Reader
+		err error
+	)
+	if isBgzipped(br) {
+		rz, err = bgzf.NewReader(br, 0)
+	} else {
+		rz, err = gzip.NewReader(br)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{Reader: bufio.NewReaderSize(rz, readerSize)}, nil
+}
+
+// isBgzipped reports whether the data in br is bgzipped, without consuming any of it. Bgzip is gzip with each
+// block's size in a "BC" subfield of the gzip header's extra field.
+func isBgzipped(br *bufio.Reader) bool {
+	const fixedLen = 12 // the fixed part of the header, and the 2-byte length of the extra field
+	h, err := br.Peek(fixedLen)
+	if err != nil || h[0] != 0x1f || h[1] != 0x8b || h[3]&4 == 0 {
+		return false
+	}
+	h, err = br.Peek(fixedLen + int(h[10]) + int(h[11])<<8)
+	return err == nil && bytes.Contains(h[fixedLen:], []byte("BC\x02\x00"))
 }
 
 func (r *Reader) Read() (Record, error) {
